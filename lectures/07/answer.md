@@ -84,6 +84,67 @@
 - どこまで進んだか：基礎 / 実装 / 発展1 / 発展2
 - やったこと：
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
+
+  **動作**（STEP 5 のログ。時刻は UTC）
+  - 2026-12-07 05:59:34 に、画面から「Terraform とは何ですか？2文で教えてください」を送り、2 文の回答が返った。
+  - モデルは `us.amazon.nova-lite-v1:0`。トークン数は入力 11、出力 56 で、`stopReason` は `end_turn`。
+  - `Duration` は 2764.49 ms。これは関数ができて最初の呼び出しで、別に `Init Duration` が 362.40 ms 付いていた。メモリは 128 MB のうち 90 MB を使った。
+  - 同じ質問を、`aws lambda invoke` で Lambda に直接 3 回送った（06:03〜06:04）。出力は 40〜69 トークンだった。起動済みのときの 2 回の `Duration` は 452・722 ms だった。
+
+  **公開範囲**
+  | 対象 | 誰が使えるか | 確かめたこと |
+  |---|---|---|
+  | 画面の URL（CloudFront） | URL を知っていれば誰でも開ける。ただしログイン画面までで、質問はできない | ログインせずに `index.html` と `config.js` を取得すると 200。`config.js` には API の URL・リージョン・ユーザープール ID・クライアント ID が入っている（どれも秘密の値ではない） |
+  | 画面ファイルの S3 バケット | CloudFront からだけ読める | バケットに直接 `curl` すると 403 |
+  | API（`POST /chat`） | Cognito でログインした人だけ | トークンなしの `curl` は 401。Lambda のログにも出なかった（演習の気づき）。CORS の `OPTIONS` だけは認証なし |
+  | サインアップ・ログイン | 画面からのサインアップはできない。ログインできるのは `allowed_emails` の 1 アドレスだけ | 作ったユーザープールで `AllowAdminCreateUserOnly` が `True`、ユーザーは 1 人 |
+
+  **構成**（`terraform state list` は 44 行。リソースが 36、データソースが 8）
+  | 役割 | 対応するリソース |
+  |---|---|
+  | 画面の配信（CDN） | `aws_cloudfront_distribution.website`、`aws_cloudfront_origin_access_control.website` |
+  | 画面ファイルの保存 | `aws_s3_bucket.website` と、その公開ブロック・バケットポリシー・CORS の 3 つ。`aws_s3_object` が 4 つ（JS・CSS・`index.html`・`config.js`） |
+  | 利用者の認証 | `aws_cognito_user_pool.chatbot`、`aws_cognito_user_pool_client.chatbot`、`aws_cognito_user.allowed[0]` |
+  | API の入口 | `aws_api_gateway_rest_api.chatbot` と、`/chat`・`POST`・Cognito のオーソライザー・Lambda との統合・`OPTIONS` の 8 つ・エラー時の CORS の 2 つ・デプロイ・ステージ `prod`（計 17） |
+  | アプリの処理 | `aws_lambda_function.chat`、`aws_lambda_permission.api_gateway`（API Gateway からの呼び出しの許可）、`aws_iam_role.chat_lambda`、`aws_iam_role_policy_attachment.chat_lambda_basic` |
+  | 回答の生成 | Bedrock そのものは Terraform のリソースではない。呼び出す権限の `aws_iam_role_policy.chat_lambda_bedrock` と、Lambda の環境変数 `MODEL_ID` が対応する |
+  | ログ | `aws_cloudwatch_log_group.chat_lambda`（保持 7 日） |
+  | state の保存先 | Terraform の外で、`setup-state-bucket.sh` が作った S3 バケット |
+
+  **月額試算**
+  - 前提：利用者 100 人 × 1 日 10 回 × 20 日 = 1 か月 20,000 回。リージョンは us-east-1。
+  - トークン数は 2 通りで計算した。
+    - A：ログで測った 1 往復の値（入力 11、出力 55。出力は Nova Lite の 4 回の平均 54.75 を丸めた）
+    - B：会話を続けた場合を大きめに見た値（入力 1,000、出力 512。512 は `index.py` の `maxTokens` の上限）
+  - 単価は、AWS の価格表 API（`aws pricing get-products`、2026-12-07 に取得）の us-east-1 のオンデマンドの値。`us.` で始まる推論プロファイルは、呼び出したリージョンの通常の料金になる（Bedrock のドキュメントの記述）。
+
+  | 項目 | 単価 | 量（1 か月） | 月額（無料利用枠を引く前） |
+  |---|---|---|---|
+  | Bedrock Nova Lite（A） | 入力 0.06 ドル、出力 0.24 ドル（100 万トークンあたり） | 入力 22 万・出力 110 万トークン | 0.28 ドル |
+  | Bedrock Nova Lite（B） | 同上 | 入力 2,000 万・出力 1,024 万トークン | 3.66 ドル |
+  | Lambda のリクエスト | 100 万回あたり 0.20 ドル | 20,000 回 | 0.004 ドル |
+  | Lambda の実行時間 | 1 GB 秒あたり 0.0000166667 ドル | 1 回 1 秒 × 0.125 GB と仮定して 2,500 GB 秒 | 0.04 ドル |
+  | API Gateway（REST） | 100 万回あたり 3.50 ドル | 20,000 回 | 0.07 ドル |
+  | CloudFront | 日本向けの転送 1 GB あたり 0.114 ドル、HTTPS 1 万回あたり 0.012 ドル | 1 人 1 日 1 回画面を開くとして 2,000 回。1 回 4 ファイル、約 0.25 MB（圧縮後） | 0.07 ドル |
+  | CloudWatch Logs | 取り込み 1 GB あたり 0.50 ドル | 1 回約 1.5 KB（測った値）で 29 MB | 0.01 ドル |
+  | S3（画面ファイル） | 1 GB 月あたり 0.023 ドル | 約 1.1 MB | 0.01 ドル未満 |
+  | Cognito（Essentials） | 月間アクティブユーザー 1 人あたり 0.015 ドル | 100 人 | 1.50 ドル |
+  | 合計 | | | A：約 1.97 ドル、B：約 5.35 ドル |
+
+  - 推論の月額は、A で 0.28 ドル、B で 3.66 ドル。会話の長さで 10 倍以上変わる。どちらも出力の料金が大きい（出力の単価は入力の 4 倍）。
+  - 無料利用枠を引く前は、推論より Cognito のほうが高かった。ユーザープールが Essentials になっていたことは、`describe-user-pool` で確かめた。
+  - 無料利用枠の条件（AWS の料金ページで確かめた。配布されたアカウントに当てはまるかは確かめていない）：
+    - Lambda：毎月 100 万リクエストと 40 万 GB 秒
+    - API Gateway：REST API の呼び出し 100 万回。新しい顧客が登録から 12 か月だけ
+    - CloudFront：毎月 1 TB と 1,000 万リクエスト（Always Free）
+    - CloudWatch Logs：毎月 5 GB
+    - Cognito：Lite・Essentials で月間アクティブユーザー 1 万人まで。12 か月で切れない
+    - Bedrock のオンデマンド推論：無料利用枠の記載はない
+  - この条件どおりなら、この利用量で残るのは Bedrock の推論だけになる。なお、2025 年 7 月 15 日以降に作ったアカウントには、最大 200 ドルのクレジットもある。
+  - 試算に入れていないもの：
+    - state 用のバケット
+    - ブラウザが送る CORS の `OPTIONS`。数えると、API Gateway の回数が最大で 2 倍になる。課金されるかは確かめていない
+    - 発展1 の Secrets Manager（1 件あたり月 0.40 ドル）
 - AI ツールを使った箇所と、自分で確かめた範囲：
 - 気づき・疑問：
 
@@ -91,10 +152,43 @@
 
 <!-- 実装まで進んだら書きます。 -->
 
-- 変更したところと理由：
-- plan の差分（最後の行と、変わるリソース）：
+- 変更したところと理由：`terraform.tfvars` の `model_id` を、`us.amazon.nova-lite-v1:0` から `us.amazon.nova-micro-v1:0` に変えた。価格表 API で見ると、Nova Micro の単価は Nova Lite より安い（入力 0.035 ドル、出力 0.14 ドル。どちらも 100 万トークンあたり）。安いモデルに替えたとき、回答がどう変わるかを確かめるため。
+- plan の差分（最後の行と、変わるリソース）：`Plan: 0 to add, 1 to change, 0 to destroy.` 変わるのは `aws_lambda_function.chat`（update in-place）の環境変数 `MODEL_ID` だけで、出力の `model_id` も変わる。
+
+```text
+  # aws_lambda_function.chat will be updated in-place
+  ~ resource "aws_lambda_function" "chat" {
+        id                             = "simplechat-chat"
+        tags                           = {}
+        # (32 unchanged attributes hidden)
+
+      ~ environment {
+          ~ variables = {
+              ~ "MODEL_ID"                = "us.amazon.nova-lite-v1:0" -> "us.amazon.nova-micro-v1:0"
+                # (1 unchanged element hidden)
+            }
+        }
+
+        # (3 unchanged blocks hidden)
+    }
+
+Plan: 0 to add, 1 to change, 0 to destroy.
+```
+
 - 変更の前後の結果（同じ質問での違い）：
-- 戻し方と、戻した結果：
+  - 質問は演習と同じ「Terraform とは何ですか？2文で教えてください」。`aws lambda invoke` で、変更の前後に 2 回ずつ送った。
+
+  | | ログの `Using model:` | 入力・出力トークン | `Duration` | 回答 |
+  |---|---|---|---|---|
+  | 変更前（Lite） | `us.amazon.nova-lite-v1:0` | 11・69、11・40 | 722・452 ms | 2 回とも自然な 2 文 |
+  | 変更後（Micro） | `us.amazon.nova-micro-v1:0` | 11・64、11・80 | 2550 ms（`Init Duration` 352 ms 付き）・607 ms | 1 回目に「インフラストラク**тур**・アズ・コード」と、キリル文字が混じった。2 回目は「デクラレーティブなハードウェアおよびソフトウェアのインフラを定義します」という不自然な文だった |
+
+  - apply のあとの最初の呼び出しには `Init Duration` が付いていた。環境変数を変えると、新しい実行環境で起動し直すように見える。
+  - トークン数と応答時間は 2 回ずつしか測っていないので、差があるとは言えない。回答の質は、この 2 回では Micro のほうが悪く見えた。安いモデルに替えるなら、日本語の回答を何回か見て確かめる必要があると思った。
+- 戻し方と、戻した結果：`terraform.tfvars` の `model_id` を手で `us.amazon.nova-lite-v1:0` に書き戻した（`terraform.tfvars` は Git に入っていない）。書き戻したあとのファイルは、変更前に取っておいた写しと同じだった。
+  - plan は `Plan: 0 to add, 1 to change, 0 to destroy.`（`MODEL_ID` が `"us.amazon.nova-micro-v1:0" -> "us.amazon.nova-lite-v1:0"`）。
+  - apply は `Apply complete! Resources: 0 added, 1 changed, 0 destroyed.`
+  - 戻したあとに同じ質問を送ると、ログの `Using model:` は `us.amazon.nova-lite-v1:0` に戻っていた。もう一度 `terraform plan` を実行すると `No changes.`（`-detailed-exitcode` で 0）だった。
 
 ### 発展1 の記録
 
