@@ -249,12 +249,64 @@ Plan: 0 to add, 1 to change, 0 to destroy.
   2. 応答時間：コールドスタートの行（`Init Duration` が付いた行）を除いた `Duration` の中央値が、Blue の中央値の 2 倍以下。
   3. 回答：`Hello` への返事として自然な内容で、`stopReason` が `end_turn` である（`max_tokens` で切れていない）。
   - 件数が少ないとき：コールドスタートを除いた Green の呼び出しが 3 件未満なら、30 回を追加で呼ぶ。追加は 2 回まで。
-- 2-1 Green の変更：
+- 2-1 Green の変更：`terraform.tfvars` の `model_id` を `us.amazon.nova-micro-v1:0` に変えた（1 か所）。Blue はバージョン 1（Nova Lite）、Green はバージョン 2（Nova Micro）。実装で直接切り替えたのと同じ変更を、今度は一部だけに流して確かめた。
+  - 準備として、problem.md の 4 か所を変えた。`lambda.tf` に `publish = true`、`lambda_alias.tf` を新しく作成、`variables.tf`・`outputs.tf` に変数と出力を追加、`api_gateway.tf` の呼び出し先と許可をエイリアスに変えた。
+  - エイリアス化の apply のあと、最初のバージョンは `1` だった。
 - 2-1 各段階の plan の最後の行（エイリアス化・カナリア・切り替え・切り戻し）：
-- 2-1 カナリアの結果（バージョンごとの回数、ログで見た違い）：
-- 2-1 切り替えたか、切り戻したか、その理由：
-- 2-1 切り戻しにかかった時間：
+
+  | 段階 | plan の最後の行 | 変わるもの |
+  |---|---|---|
+  | エイリアス化 | `Plan: 3 to add, 3 to change, 2 to destroy.` | 作成は `aws_lambda_alias.live`。更新は統合の `uri`、ステージの `deployment_id`、Lambda の `publish`（`false -> true`）。置き換えは、デプロイ（`triggers` が変わる）と、呼び出しの許可（`qualifier = "live"` が足される） |
+  | カナリア | `Plan: 0 to add, 2 to change, 0 to destroy.` | Lambda の `MODEL_ID` と新しいバージョン、エイリアスの `routing_config` の追加 |
+  | 切り替え | `Plan: 0 to add, 1 to change, 0 to destroy.` | エイリアスの `function_version = "1" -> "2"`。`routing_config` の `"2" = 0.1` が消える |
+  | 切り戻し | `Plan: 0 to add, 1 to change, 0 to destroy.` | エイリアスの `function_version = "2" -> "1"` |
+- 2-1 カナリアの結果（バージョンごとの回数、ログで見た違い）：30 回のうち、バージョン 1 が 26 回、バージョン 2 が 4 回答えた。
+
+  | | 回数 | コールドスタート | 応答時間の中央値（コールドスタートを除く） | エラー | `stopReason` | 出力トークン |
+  |---|---|---|---|---|---|---|
+  | Blue（1、Nova Lite） | 26 | 0 | 526.11 ms（389.61〜929.35） | 0 | すべて `end_turn` | 38〜74 |
+  | Green（2、Nova Micro） | 4 | 1（3161.24 ms、`Init Duration` 305.66 ms） | 415.06 ms（403.39〜448.71） | 0 | すべて `end_turn` | 31〜52 |
+
+  - ログのストリーム名の `[1]`・`[2]` と、`Using model:` の行で、バージョンごとに使ったモデルが違うことが分かった。
+
+```text
+2026-12-07T06:31:24.274000+00:00 2026/12/07/[2]b716b832e09c4a70a9b323fa9aafcb64 Using model: us.amazon.nova-micro-v1:0
+2026-12-07T06:31:24.970000+00:00 2026/12/07/[2]b716b832e09c4a70a9b323fa9aafcb64 REPORT RequestId: 11b72565-7112-44f1-856f-a47551c9629a	Duration: 3161.24 ms	Billed Duration: 3467 ms	Memory Size: 128 MB	Max Memory Used: 90 MB	Init Duration: 305.66 ms
+2026-12-07T06:31:25.835000+00:00 2026/12/07/[1]2ae261c3dd9245f181a29d510d1b059e Using model: us.amazon.nova-lite-v1:0
+2026-12-07T06:31:26.361000+00:00 2026/12/07/[1]2ae261c3dd9245f181a29d510d1b059e REPORT RequestId: 835588d0-2d0f-4fa2-8a01-dedbaf979530	Duration: 526.13 ms	Billed Duration: 527 ms	Memory Size: 128 MB	Max Memory Used: 90 MB
+```
+
+  - Green の 4 回の回答は、どれも `Hello! How can I assist you today? ...` で始まる自然な返事だった。
+- 2-1 切り替えたか、切り戻したか、その理由：**切り替えた。** 基準の 3 つをすべて満たしたため。
+  - エラーは 0 件。
+  - Green の応答時間の中央値は、Blue の 0.79 倍（2 倍以下）。
+  - 回答は自然で、`end_turn`。
+  - コールドスタートを除いた Green は 3 件で、追加で呼ぶ条件（3 件未満）には当たらなかった。
+  - 切り替えのあと、30 回すべてがバージョン 2 だった。
+  - そのあと、手順 6 のとおり切り戻しの練習をした。切り戻したあとの 10 回は、すべてバージョン 1 だった。
+- 2-1 切り戻しにかかった時間：`terraform.tfvars` を書き換えてから、最初の呼び出しがバージョン 1 で返るまで 23.9 秒だった。
+  - plan：11.1 秒
+  - apply：7.4 秒。エイリアスの変更そのものは `Modifications complete after 1s`
+  - 残りは、plan の表示と、確認の呼び出し
+  - plan を読む時間は入っていないので、人が読んで判断すれば、もっとかかる。古いバージョン 1 は残っているので、作り直しは要らなかった。
 - 2-1 Terraform を通さずに切り戻したときの plan と、どちらにそろえたか：
+  - `aws lambda update-alias --function-name simplechat-chat --name live --function-version 2` は 0.9 秒で終わり、次の呼び出しはすぐにバージョン 2 になった。
+  - そのあとの `terraform plan` は、次のとおり。
+
+```text
+  # aws_lambda_alias.live will be updated in-place
+  ~ resource "aws_lambda_alias" "live" {
+      ~ function_version = "2" -> "1"
+        id               = "arn:aws:lambda:us-east-1:<ACCOUNT_ID>:function:simplechat-chat:live"
+        name             = "live"
+        # (5 unchanged attributes hidden)
+    }
+
+Plan: 0 to add, 1 to change, 0 to destroy.
+```
+
+  - **コード（`stable_version = "1"`）のほうにそろえた。** バージョン 1 に戻すのは、手順 6 で plan を読んで決めたことで、コードにも書いてある。CLI での変更は、誰も plan を見ていない変更である。apply して実物を 1 に戻したあと、`terraform plan` は `No changes.` になり、呼び出しもすべてバージョン 1 だった。
+  - 逆に、本当の緊急時に CLI で切り戻した場合は、すぐに `terraform.tfvars` の `stable_version` も同じ値に書き換えて、コードを実物に合わせる必要があると思った。そうしないと、次に誰かが apply したときに、切り戻しが元に戻ってしまう。CLI は速い（0.9 秒）が、Terraform の切り戻し（plan と apply で 18.5 秒）との差は 20 秒ほどだった。今回の規模なら、Terraform で戻しても困らないと思った。
 - 2-2 使った AI と、指示（貼り付け）：
 - 2-2 ① デプロイの報告と、自分の判断：
 - 2-2 ② カナリアの状況の報告と、自分の判断：
