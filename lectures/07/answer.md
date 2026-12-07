@@ -194,12 +194,51 @@ Plan: 0 to add, 1 to change, 0 to destroy.
 
 <!-- 発展1 まで進んだら書きます。API キーは書きません。 -->
 
-- 接続先と、使ったモデル：
+- 接続先と、使ったモデル：Gemini API の `generateContent`（`https://generativelanguage.googleapis.com/v1beta/models/<モデル>:generateContent`）。モデルは `gemini-3.5-flash-lite` で、今までと同じ環境変数 `MODEL_ID` で渡した（`terraform.tfvars` の `model_id`）。変更の差分は `results/dev1_gemini.diff` に保存した。
 - API の仕様（認証・リクエストとレスポンスの形）：
+  - 認証：ヘッダー `x-goog-api-key` に API キーを入れる。
+  - リクエスト：`contents` に発言を並べる。1 つの発言は `{"role": "user" か "model", "parts": [{"text": ...}]}`。生成の設定は `generationConfig`（`maxOutputTokens: 512`、`temperature: 0.7`、`topP: 0.9`。Bedrock のときと同じ値にした）。
+  - レスポンス：回答は `candidates[0].content.parts[].text`、止まった理由は `candidates[0].finishReason`、トークン数は `usageMetadata`（`promptTokenCount`・`candidatesTokenCount`）。
+  - `parts` には `text` のほかに `thoughtSignature`（長い不透明な文字列）が付いていた。ログが長くなるので、ログには書かないようにした。
+  - HTTP の呼び出しは、標準ライブラリの `urllib.request` で書いた。タイムアウトは API Gateway の上限（29 秒）より短い 25 秒にした。
+  - 画面とやりとりする履歴の役割は `assistant` のままにし、Gemini に送るときだけ `model` に変えた。
 - API キーの渡し方：
+  - キーは、Terraform を通さずに Secrets Manager に保存した（`simplechat/gemini-api-key`）。保存のコマンドは自分でターミナルで実行し、`.env` から環境変数で渡したので、キーは画面にも、コードやログにも出ていない。
+  - `lambda.tf` に、次の 3 つを足した。
+    - `data "aws_secretsmanager_secret"`：名前からシークレットを探す
+    - `aws_iam_role_policy.chat_lambda_gemini_secret`：このシークレットの ARN だけを対象にした `secretsmanager:GetSecretValue` の権限
+    - 環境変数 `GEMINI_SECRET_ARN`
+  - `index.py` では、`get_secret_value` で 1 回だけキーを読み、グローバル変数に入れておく。
+  - plan は `Plan: 1 to add, 1 to change, 0 to destroy.` だった。権限の追加と、`aws_lambda_function.chat` の `source_code_hash`・環境変数（`GEMINI_SECRET_ARN` の追加、`MODEL_ID` の変更）の更新である。
+  - state にキーが入っていないことも確かめた。state 用のバケットにはバージョニングで過去の state が残っているので、12 版すべてを読んだ。キーの形の文字列（`AIza…`）はどれにもなかった。データソースの属性も `arn`・`name`・`kms_key_id`・`policy` などだけで、値を入れる欄はなかった。Lambda のロググループ（87 件）にもなかった。
 - 観測した失敗と、その原因・修正の根拠：
-- 動作の結果（Lambda のログなど）：
+
+  | どこで | 送ったもの | 結果 | 原因と修正 |
+  |---|---|---|---|
+  | `curl` | Bedrock（Nova）の形のまま（`messages`・`inferenceConfig`） | 400 `INVALID_ARGUMENT`。`Unknown name "messages": Cannot find field.` | 項目の名前が違う。`contents`・`parts`・`generationConfig` に変えた |
+  | `curl` | API キーなし | 403 `PERMISSION_DENIED` | 認証がない。`x-goog-api-key` ヘッダーで送る |
+  | `curl` | 履歴の役割を `bot` にした | 400。`Role 'bot' is not supported. Please use a valid role: user, model.` | 役割は `user` と `model` だけ。`assistant` を `model` に変えて送るようにした |
+  | `curl` | 履歴の役割を `assistant` のままにした | **200 で通った**。入力トークン数は `model` にしたときと同じ 11 | 仕様に書かれた値ではないのに受け付けられた。今後も通るとは限らないので、エラー文と仕様のとおり `model` に変える方針は変えなかった |
+  | Lambda | 「Terraform とは？」（長さを指定しない質問） | 200 で返ったが、`finishReason` が `MAX_TOKENS`（出力 508 トークン）で、回答が「手順書を作るのが大変で、」と文の途中で切れていた | `maxOutputTokens: 512` で止まったのに、画面には何も伝わらない。`finishReason` が `MAX_TOKENS` のときは、回答の最後に「（回答が長いため、途中で切れています）」を付けるようにした。再デプロイ（`0 to add, 1 to change, 0 to destroy`）のあと、同じ質問で付くことを確かめた |
+
+  - 429（利用の上限）は起きなかった。わざと上限まで呼ぶことはしていない。
+  - `MAX_TOKENS` のとき、出力トークン数は上限の 512 ではなく 508 だった。理由は分からない。
+- 動作の結果（Lambda のログなど）：演習と同じ質問を、`aws lambda invoke` で 2 回送った。2 回とも `finishReason` は `STOP`。
+  - 1 回目：入力 12・出力 61 トークン。`Duration` は 3095.57 ms で、`Init Duration` 330.04 ms が付いていた。シークレットの読み出しもこの回に入る。
+  - 2 回目：入力 12・出力 50 トークン、705.71 ms。
+  - 履歴つきの質問（「今の説明を、小学生にも分かるように1文で言い換えてください」）も、前の発言をふまえた 1 文で返った。返ってきた履歴の役割は `user, assistant, user, assistant` のままだった。
+
+```text
+2026-12-07T06:23:22.094000+00:00 2026/12/07/[$LATEST]17a0ebdd7af8406eb0e9fe9e62456647 Using model: gemini-3.5-flash-lite
+2026-12-07T06:23:23.471000+00:00 2026/12/07/[$LATEST]17a0ebdd7af8406eb0e9fe9e62456647 Gemini response: {"text": ["Terraformとは、クラウドインフラストラクチャの構築・変更・バージョニングをコードによって自動化するツール（IaCツール）です。\nAWSやAzureなど複数のクラウドサービスに対応しており、人間が読みやすいコードでインフラの構成を安全かつ一元管理できます。"], "finishReason": "STOP", "usageMetadata": {"promptTokenCount": 12, "candidatesTokenCount": 61, "totalTokenCount": 73, "promptTokensDetails": [{"modality": "TEXT", "tokenCount": 12}], "serviceTier": "standard"}, "modelVersion": "gemini-3.5-flash-lite"}
+2026-12-07T06:23:23.474000+00:00 2026/12/07/[$LATEST]17a0ebdd7af8406eb0e9fe9e62456647 REPORT RequestId: a6a23c30-55cf-459c-84dc-64a4e22d7845	Duration: 3095.57 ms	Billed Duration: 3426 ms	Memory Size: 128 MB	Max Memory Used: 92 MB	Init Duration: 330.04 ms
+```
+
 - 元に戻した結果（発展2 に進む場合。plan の最後の行と、ログの `Using model:`）：
+  - `git restore simplechat/lambda/index.py simplechat/terraform/lambda.tf` でコードを戻し、`terraform.tfvars` の `model_id` を手で `us.amazon.nova-lite-v1:0` に戻した。
+  - plan は `Plan: 0 to add, 1 to change, 1 to destroy.` だった。Secrets Manager の権限が削除され、`aws_lambda_function.chat` の `source_code_hash` が元の値に、環境変数は `GEMINI_SECRET_ARN` が消えて `MODEL_ID` が戻る。apply は `Apply complete! Resources: 0 added, 1 changed, 1 destroyed.`
+  - そのあとの質問で、ログの `Using model:` は `us.amazon.nova-lite-v1:0` だった。`terraform plan` は `No changes.`、`git status` で `simplechat/` に変更はない。
+  - シークレットは残してあり、片付けのときに削除する。
 
 ### 発展2 の記録
 
