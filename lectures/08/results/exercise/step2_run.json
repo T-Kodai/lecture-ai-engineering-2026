@@ -1,0 +1,36 @@
+{
+  "run_name": "出典の指示なし",
+  "params": {
+    "model": "gemini-3.5-flash-lite",
+    "instructions_sha": "f5b3ae3f5037",
+    "tools_sha": "8c3e638a765c",
+    "index_sha": "600d7a3633d8",
+    "embedding_model": "gemini-embedding-001 (768次元)",
+    "rag_top_k": "5",
+    "eval_set": "data/eval/lec08_regression.jsonl v1",
+    "eval_set_sha": "c30b872a05e2",
+    "judge": "ルール判定（LLM 採点なし）",
+    "git_commit": "26575e9",
+    "git_dirty": "True",
+    "repeat": "1",
+    "model_version": "gemini-3.5-flash-lite"
+  },
+  "metrics": {
+    "pass_rate": 0.0,
+    "citation_rate": 0.0,
+    "expected_lecture_rate": 0.0,
+    "search_error_rate": 0.0,
+    "requests_per_question": 2.0,
+    "searches_per_question": 1.0,
+    "latency_sec": 6.81,
+    "latency_sec_median": 5.37,
+    "latency_sec_max": 10.6,
+    "input_tokens": 7939.0,
+    "output_tokens": 586.0,
+    "cost_usd": 0.0038466999999999998
+  },
+  "tags": {
+    "gate": "fail",
+    "stopped_at": "stage1"
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "run_name": "ルールを追加",
+  "params": {
+    "model": "gemini-3.5-flash-lite",
+    "instructions_sha": "b922c00126d0",
+    "tools_sha": "8c3e638a765c",
+    "index_sha": "600d7a3633d8",
+    "embedding_model": "gemini-embedding-001 (768次元)",
+    "rag_top_k": "5",
+    "eval_set": "data/eval/lec08_regression.jsonl v1",
+    "eval_set_sha": "c30b872a05e2",
+    "judge": "ルール判定（LLM 採点なし）",
+    "git_commit": "26575e9",
+    "git_dirty": "True",
+    "repeat": "3",
+    "model_version": "gemini-3.5-flash-lite"
+  },
+  "metrics": {
+    "pass_rate": 1.0,
+    "citation_rate": 1.0,
+    "expected_lecture_rate": 1.0,
+    "search_error_rate": 0.0,
+    "requests_per_question": 2.0,
+    "searches_per_question": 1.0,
+    "latency_sec": 4.554444444444444,
+    "latency_sec_median": 4.43,
+    "latency_sec_max": 5.39,
+    "input_tokens": 24083.0,
+    "output_tokens": 1695.0,
+    "cost_usd": 0.0114624,
+    "pass_rate_std": 0.0,
+    "citation_rate_std": 0.0
+  },
+  "tags": {
+    "gate": "pass",
+    "stopped_at": "stage1"
+  }
+}

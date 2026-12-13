@@ -34,7 +34,24 @@ EXPERIMENT = "lec08-gate"
 
 # 回答の中の出典「第N回・PDF p.N」。N（回）を取り出す
 CITATION = re.compile(r"第\s*(\d+)\s*回\s*[・･、,]?\s*PDF\s*p\.?\s*\d+")
-CHECK_NAMES = {"citation": "出典", "searched": "検索", "no_search_error": "検索エラーなし", "expected_lecture": "根拠の回"}
+# 第8回 宿題（実装）: 出典の回と、続けて書かれたページの並びを取り出す。
+#   「p.51, p.52」「p.34、p.54」「p.18 と p.20」「p.18, 20」「p.51-53」のように続くページも、同じ回の出典として読む。
+#   2 つ目からの「p.」の付いたページ（ドットまで必要）は必ず読む（「p.99を参照」の 99 も読む。「p95レイテンシ」は読まない）。
+#   「p.」のない数字（範囲なら終点まで）は、すぐ後が区切り・閉じかっこ・句点・行末・次の「p.」のときだけ読む
+#   （「p.52、3.5秒」の 3、「5 件」の 5、「3〜5秒」の 3 は読まない）
+_DASH = r"\-–－~〜～"
+_RANGE_END = rf"(?:\s*[{_DASH}]\s*(?:p\.?\s*)?\d+)?"
+_FIRST_PAGE = rf"p\.?\s*\d+{_RANGE_END}"
+_P_PAGE = rf"p\.\s*\d+{_RANGE_END}"
+_BARE_PAGE = rf"\d+{_RANGE_END}(?=\s*(?:[,，、）)\]】。]|$|(?:・|と)\s*p\.\s*\d))"
+CITED_PAGES = re.compile(
+    r"第\s*(\d+)\s*回\s*[・･、,]?\s*PDF\s*"
+    rf"({_FIRST_PAGE}(?:\s*(?:[,，、・]|と)\s*{_P_PAGE}|\s*[,，、]\s*{_BARE_PAGE})*)",
+    re.MULTILINE,
+)
+PAGE_OR_RANGE = re.compile(rf"(\d+)(?:\s*[{_DASH}]\s*(?:p\.?\s*)?(\d+))?")
+CHECK_NAMES = {"citation": "出典", "searched": "検索", "no_search_error": "検索エラーなし", "expected_lecture": "根拠の回",
+               "cited_pages_retrieved": "出典のページ"}
 
 # 答えを決めるもの（モデル・指示・参照データ・行動・物差し）と、run に記録する項目の対応
 CATEGORIES = {
@@ -150,6 +167,26 @@ def stage0(current: dict, baseline: dict | None) -> bool:
 
 
 # ---------------------------------------------------------------- 段階1
+def cited_ranges(answer: str) -> list[tuple[int, int, int]]:
+    """回答の出典に書かれた (回, 最初のページ, 最後のページ) の並び。1 ページだけなら最初と最後が同じ。"""
+    ranges = []
+    for m in CITED_PAGES.finditer(answer):
+        lecture = int(m.group(1))
+        for p in PAGE_OR_RANGE.finditer(m.group(2)):
+            start, end = sorted((int(p.group(1)), int(p.group(2) or p.group(1))))
+            ranges.append((lecture, start, end))
+    return ranges
+
+
+def cited_pages_retrieved(answer: str, retrieved: set[tuple[int, int]]) -> bool:
+    """出典に書いたページが、すべて検索で取得したページか。範囲は間のページも確かめる。
+
+    1 ページずつ確かめ、取得していないページが見つかった時点で False を返す（大きな範囲を書かれても広げきらない）。
+    """
+    return all((lecture, n) in retrieved
+               for lecture, start, end in cited_ranges(answer) for n in range(start, end + 1))
+
+
 def check_answer(answer: str, called: list[str], search_errors: list[str], expect_lecture: int,
                  retrieved: set[tuple[int, int]]) -> dict:
     """ルールで判定する。どれも LLM を呼ばずに決まる。
@@ -157,12 +194,14 @@ def check_answer(answer: str, called: list[str], search_errors: list[str], expec
     retrieved は、検索で取得したページの (回, ページ) の集まり。例: {(2, 51), (2, 52)}
     """
     cited = {int(n) for n in CITATION.findall(answer)}
-    # TODO(第8回 宿題・実装): 回答に書いたページが retrieved に含まれるかを確かめるルールを足そう
     return {
         "citation": bool(cited),
         "searched": "search_materials" in called,
         "no_search_error": not search_errors,
         "expected_lecture": expect_lecture in cited,
+        # 出典に書いたページが、すべて検索で取得したページか（検索していないページを出典にしていないか）。
+        # 出典が無いときは、このルールでは落とさない（出典が無いことは「出典」のルールで落ちる）
+        "cited_pages_retrieved": cited_pages_retrieved(answer, set(retrieved)),
     }
 
 
